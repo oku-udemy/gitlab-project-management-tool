@@ -57,8 +57,25 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // 理想線（Ideal Line）: 初日の残数から最終日の0へ直線的に減少
+    const totalDays =
+      (new Date(endDate).getTime() - new Date(startDate).getTime()) /
+      (1000 * 60 * 60 * 24);
+    const initialRemaining = data.length > 0 ? data[0].remaining : 0;
+
+    const dataWithIdeal = data.map((d) => {
+      const elapsed =
+        (new Date(d.date).getTime() - new Date(startDate).getTime()) /
+        (1000 * 60 * 60 * 24);
+      const ideal =
+        totalDays > 0
+          ? Math.max(0, Math.round((1 - elapsed / totalDays) * initialRemaining * 10) / 10)
+          : initialRemaining;
+      return { ...d, ideal };
+    });
+
     return NextResponse.json({
-      data,
+      data: dataWithIdeal,
       predicted_end_date: predictedEndDate,
     });
   } catch (error) {

@@ -18,11 +18,12 @@ import {
   Tooltip,
   ResponsiveContainer,
   ReferenceLine,
+  Legend,
 } from "recharts";
 import ErrorDialog from "@/components/ErrorDialog";
 
 interface BurndownData {
-  data: { date: string; remaining: number }[];
+  data: { date: string; remaining: number; ideal: number }[];
   predicted_end_date: string | null;
 }
 
@@ -182,8 +183,24 @@ export default function BurndownPage() {
               />
               <Tooltip
                 labelFormatter={(label) => `日付: ${label}`}
-                formatter={(value: number) => [`${value}件`, "残数"]}
+                formatter={(value: number, name: string) => [
+                  `${value}件`,
+                  name === "remaining" ? "実績" : "理想",
+                ]}
                 contentStyle={{ fontSize: 13, borderRadius: 8 }}
+              />
+              <Legend
+                formatter={(value) => (value === "remaining" ? "実績" : "理想線")}
+                wrapperStyle={{ fontSize: 13 }}
+              />
+              <Line
+                type="monotone"
+                dataKey="ideal"
+                stroke="#94a3b8"
+                strokeWidth={2}
+                strokeDasharray="8 4"
+                dot={false}
+                name="ideal"
               />
               <Line
                 type="monotone"
@@ -192,6 +209,7 @@ export default function BurndownPage() {
                 strokeWidth={2}
                 dot={{ r: 3, fill: "#3b82f6" }}
                 activeDot={{ r: 5 }}
+                name="remaining"
               />
               <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="5 5" />
             </LineChart>
