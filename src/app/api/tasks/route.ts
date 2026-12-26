@@ -97,9 +97,17 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "iid is required" }, { status: 400 });
     }
 
+    // 競合検出 + 見積/実績変更の両方でTaskデータが必要なので、1回だけ取得する
+    let cachedTask: Awaited<ReturnType<typeof fetchTask>> | undefined;
+
+    async function getTask() {
+      if (cachedTask === undefined) cachedTask = await fetchTask(iid);
+      return cachedTask;
+    }
+
     // 競合検出: 保存前にGitLab側の最新データを取得して updated_at を比較
     if (expected_updated_at) {
-      const latest = await fetchTask(iid);
+      const latest = await getTask();
       if (latest && latest.updated_at !== expected_updated_at) {
         const db = getDb();
         const projectId = ensureProject();
@@ -138,7 +146,7 @@ export async function PUT(request: NextRequest) {
 
     // 見積もり/実績時間が変更される場合、descriptionを更新
     if (estimate_hours !== undefined || spent_hours !== undefined) {
-      const existing = await fetchTask(iid);
+      const existing = await getTask();
       if (!existing) {
         return NextResponse.json({ error: `Task #${iid} not found` }, { status: 404 });
       }

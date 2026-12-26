@@ -280,7 +280,12 @@ export async function syncAll(full = false): Promise<SyncResult> {
   };
 }
 
-/** 個別Issue同期: 1件のIssue + 配下Taskを同期 */
+/**
+ * 個別Issue同期: 1件のIssue + 配下Taskを同期
+ *
+ * 配下Taskの特定にはDBキャッシュの親子関係を使い、
+ * 個別にfetchTask()で取得する。Task全件取得は行わない。
+ */
 export async function syncIssue(issueIid: number): Promise<boolean> {
   const projectId = ensureProject();
 
@@ -289,18 +294,22 @@ export async function syncIssue(issueIid: number): Promise<boolean> {
 
   upsertIssue(projectId, issue);
 
-  // 配下Taskを同期
-  const allTasks = await fetchTasks();
-  const parentMap = await fetchParentMap();
-
-  const row = getDb()
+  const db = getDb();
+  const issueRow = db
     .prepare("SELECT id FROM issues WHERE project_id = ? AND gitlab_iid = ?")
     .get(projectId, issueIid) as { id: number } | undefined;
 
-  if (row) {
-    for (const task of allTasks) {
-      if (parentMap[task.iid] === issueIid) {
-        upsertTask(projectId, task, row.id);
+  if (issueRow) {
+    // DBキャッシュから配下TaskのIIDを取得（API呼び出し不要）
+    const childTasks = db
+      .prepare("SELECT gitlab_iid FROM tasks WHERE parent_issue_id = ?")
+      .all(issueRow.id) as { gitlab_iid: number }[];
+
+    // 配下Taskを個別に同期
+    for (const { gitlab_iid } of childTasks) {
+      const task = await fetchTask(gitlab_iid);
+      if (task) {
+        upsertTask(projectId, task, issueRow.id);
       }
     }
   }
@@ -308,24 +317,23 @@ export async function syncIssue(issueIid: number): Promise<boolean> {
   return true;
 }
 
-/** 個別Task同期: 1件のTaskを同期 */
+/**
+ * 個別Task同期: 1件のTaskを同期
+ *
+ * 親IssueのDB idはDBキャッシュから取得し、parentMap全件取得は行わない。
+ */
 export async function syncTask(taskIid: number): Promise<boolean> {
   const projectId = ensureProject();
 
   const task = await fetchTask(taskIid);
   if (!task) return false;
 
-  const parentMap = await fetchParentMap();
-  const parentIssueIid = parentMap[taskIid];
+  // DBキャッシュから既存の親Issue関係を引く（API呼び出し不要）
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT parent_issue_id FROM tasks WHERE project_id = ? AND gitlab_iid = ?")
+    .get(projectId, taskIid) as { parent_issue_id: number | null } | undefined;
 
-  let parentIssueDbId: number | null = null;
-  if (parentIssueIid) {
-    const row = getDb()
-      .prepare("SELECT id FROM issues WHERE project_id = ? AND gitlab_iid = ?")
-      .get(projectId, parentIssueIid) as { id: number } | undefined;
-    parentIssueDbId = row?.id ?? null;
-  }
-
-  upsertTask(projectId, task, parentIssueDbId);
+  upsertTask(projectId, task, existing?.parent_issue_id ?? null);
   return true;
 }
