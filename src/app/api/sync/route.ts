@@ -3,6 +3,7 @@
  *
  * POST: GitLabから最新データを取得してDBキャッシュを更新
  * body.type: "all" | "issue" | "task"
+ * body.full: true で全量同期（省略時は差分同期）
  * body.iid: 個別同期時のiid
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -11,14 +12,16 @@ import { syncAll, syncIssue, syncTask } from "@/lib/sync";
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { type, iid } = body;
+    const { type, iid, full } = body;
 
     if (type === "all") {
-      const result = await syncAll();
-      return NextResponse.json({
-        success: true,
-        message: `同期完了: Issue ${result.issues}件, Task ${result.tasks}件`,
-      });
+      const result = await syncAll(!!full);
+      const modeLabel = result.mode === "full" ? "全量" : "差分";
+      let message = `${modeLabel}同期完了: Issue ${result.issues}件, Task ${result.tasks}件`;
+      if (result.deletedIssues || result.deletedTasks) {
+        message += ` (削除: Issue ${result.deletedIssues}件, Task ${result.deletedTasks}件)`;
+      }
+      return NextResponse.json({ success: true, message, ...result });
     }
 
     if (type === "issue" && iid) {

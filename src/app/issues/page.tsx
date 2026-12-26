@@ -163,14 +163,14 @@ export default function IssuesPage() {
     fetchData();
   }, [fetchData]);
 
-  // 一括同期
-  async function handleSyncAll() {
+  // 一括同期（full=trueで全量、falseで差分）
+  async function handleSyncAll(full = false) {
     setSyncing(true);
     try {
       const res = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "all" }),
+        body: JSON.stringify({ type: "all", full }),
       });
       const json = await res.json();
       if (!json.success) throw new Error(json.error);
@@ -360,13 +360,24 @@ export default function IssuesPage() {
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
         <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Issue / Task 一覧</h2>
-        <button
-          className="btn btn-primary"
-          onClick={handleSyncAll}
-          disabled={syncing}
-        >
-          {syncing ? <><span className="spinner" /> 同期中...</> : "一括同期"}
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button
+            className="btn btn-primary"
+            onClick={() => handleSyncAll(false)}
+            disabled={syncing}
+            title="前回同期以降の変更分だけを取得（API負荷: 小）"
+          >
+            {syncing ? <><span className="spinner" /> 同期中...</> : "差分同期"}
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => handleSyncAll(true)}
+            disabled={syncing}
+            title="全件を取得して削除検知も実行（API負荷: 大）"
+          >
+            全量同期
+          </button>
+        </div>
       </div>
 
       {/* フィルタバー */}

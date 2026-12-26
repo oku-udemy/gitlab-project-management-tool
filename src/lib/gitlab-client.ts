@@ -20,10 +20,19 @@ const USE_STUB = true;
 // Issue取得
 // ---------------------------------------------------------------------------
 
-/** Issue一覧を取得する */
-export async function fetchIssues(): Promise<GitLabIssue[]> {
-  if (USE_STUB) return [...STUB_ISSUES];
+/** Issue一覧を取得する（updatedAfter指定で差分取得） */
+export async function fetchIssues(opts?: {
+  updatedAfter?: string;
+}): Promise<GitLabIssue[]> {
+  if (USE_STUB) {
+    if (opts?.updatedAfter) {
+      const since = new Date(opts.updatedAfter).getTime();
+      return STUB_ISSUES.filter((i) => new Date(i.updated_at).getTime() >= since);
+    }
+    return [...STUB_ISSUES];
+  }
   // 実環境: GET /projects/:id/issues?issue_type=issue&scope=all&per_page=100
+  //   差分: &updated_after=2027-01-01T00:00:00Z
   throw new Error("Real GitLab API not implemented");
 }
 
@@ -37,10 +46,19 @@ export async function fetchIssue(iid: number): Promise<GitLabIssue | null> {
 // Task取得
 // ---------------------------------------------------------------------------
 
-/** Task一覧を取得する */
-export async function fetchTasks(): Promise<GitLabIssue[]> {
-  if (USE_STUB) return [...STUB_TASKS];
+/** Task一覧を取得する（updatedAfter指定で差分取得） */
+export async function fetchTasks(opts?: {
+  updatedAfter?: string;
+}): Promise<GitLabIssue[]> {
+  if (USE_STUB) {
+    if (opts?.updatedAfter) {
+      const since = new Date(opts.updatedAfter).getTime();
+      return STUB_TASKS.filter((t) => new Date(t.updated_at).getTime() >= since);
+    }
+    return [...STUB_TASKS];
+  }
   // 実環境: GET /projects/:id/issues?issue_type=task&scope=all&per_page=100
+  //   差分: &updated_after=2027-01-01T00:00:00Z
   throw new Error("Real GitLab API not implemented");
 }
 

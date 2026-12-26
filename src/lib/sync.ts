@@ -3,6 +3,10 @@
  *
  * GitLab APIから取得したデータをSQLiteキャッシュに反映する。
  * GitLabが常にSource of Truthであり、DBはキャッシュ+拡張情報の保存場所。
+ *
+ * 同期方式:
+ *   差分同期（デフォルト）: 前回synced_at以降に更新されたIssue/Taskだけ取得
+ *   全量同期: Issue/Task全件を取得してキャッシュ更新（削除検知も行う）
  */
 import { getDb } from "./db";
 import { getConfig } from "./config";
@@ -125,26 +129,88 @@ function upsertTask(
   );
 }
 
-/** 全件同期: Issue + Task全件をGitLabから取得してキャッシュ更新 */
-export async function syncAll(): Promise<{
+/** 前回同期日時を取得する */
+function getLastSyncedAt(projectId: number): string | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT synced_at FROM projects WHERE id = ?")
+    .get(projectId) as { synced_at: string | null } | undefined;
+  return row?.synced_at ?? null;
+}
+
+/** DB上の全Issue iidを取得する（削除検知用） */
+function getAllIssueIids(projectId: number): Set<number> {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT gitlab_iid FROM issues WHERE project_id = ?")
+    .all(projectId) as { gitlab_iid: number }[];
+  return new Set(rows.map((r) => r.gitlab_iid));
+}
+
+/** DB上の全Task iidを取得する（削除検知用） */
+function getAllTaskIids(projectId: number): Set<number> {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT gitlab_iid FROM tasks WHERE project_id = ?")
+    .all(projectId) as { gitlab_iid: number }[];
+  return new Set(rows.map((r) => r.gitlab_iid));
+}
+
+/** DB上の既存Issue iid → DB id マップを構築する */
+function buildIssueIidToDbIdMap(projectId: number): Record<number, number> {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT id, gitlab_iid FROM issues WHERE project_id = ?")
+    .all(projectId) as { id: number; gitlab_iid: number }[];
+  const map: Record<number, number> = {};
+  for (const r of rows) map[r.gitlab_iid] = r.id;
+  return map;
+}
+
+export interface SyncResult {
   issues: number;
   tasks: number;
-}> {
+  mode: "full" | "diff";
+  deletedIssues?: number;
+  deletedTasks?: number;
+}
+
+/**
+ * 同期実行
+ *
+ * full=false (デフォルト): 差分同期
+ *   - DB上の前回synced_at以降に更新されたIssue/Taskだけ取得
+ *   - 初回（synced_atなし）は自動的に全量同期にフォールバック
+ *   - API呼び出し: fetchIssues(updatedAfter) + fetchTasks(updatedAfter) + fetchParentMap()
+ *
+ * full=true: 全量同期
+ *   - Issue/Task全件を取得してキャッシュ更新
+ *   - GitLab側で削除されたIssue/TaskをDBからも削除（削除検知）
+ *   - API呼び出し: fetchIssues() + fetchTasks() + fetchParentMap()
+ */
+export async function syncAll(full = false): Promise<SyncResult> {
   const projectId = ensureProject();
   syncMembers();
 
+  const lastSyncedAt = getLastSyncedAt(projectId);
+
+  // 初回同期（synced_atなし）は全量同期にフォールバック
+  const isFullSync = full || !lastSyncedAt;
+
   const [issues, tasks, parentMap] = await Promise.all([
-    fetchIssues(),
-    fetchTasks(),
+    fetchIssues(isFullSync ? undefined : { updatedAfter: lastSyncedAt }),
+    fetchTasks(isFullSync ? undefined : { updatedAfter: lastSyncedAt }),
     fetchParentMap(),
   ]);
 
   const db = getDb();
 
-  // Issue iid → DB id のマップ構築用
-  const issueIidToDbId: Record<number, number> = {};
+  // 差分同期: 既存マップを使う / 全量同期: 新しく構築
+  let issueIidToDbId: Record<number, number> = isFullSync
+    ? {}
+    : buildIssueIidToDbIdMap(projectId);
 
-  // Issueを一括upsert
+  // Issueをupsert
   const issueTransaction = db.transaction(() => {
     for (const issue of issues) {
       upsertIssue(projectId, issue);
@@ -156,7 +222,12 @@ export async function syncAll(): Promise<{
   });
   issueTransaction();
 
-  // Taskを一括upsert（親IssueのDB idを紐づけ）
+  // 全量同期時: 差分でmapが不完全なので再構築
+  if (!isFullSync) {
+    issueIidToDbId = buildIssueIidToDbIdMap(projectId);
+  }
+
+  // Taskをupsert（親IssueのDB idを紐づけ）
   const taskTransaction = db.transaction(() => {
     for (const task of tasks) {
       const parentIssueIid = parentMap[task.iid];
@@ -168,13 +239,45 @@ export async function syncAll(): Promise<{
   });
   taskTransaction();
 
+  // 全量同期時の削除検知: GitLab側にないものをDBから削除
+  let deletedIssues = 0;
+  let deletedTasks = 0;
+
+  if (isFullSync) {
+    const gitlabIssueIids = new Set(issues.map((i) => i.iid));
+    const gitlabTaskIids = new Set(tasks.map((t) => t.iid));
+    const dbIssueIids = getAllIssueIids(projectId);
+    const dbTaskIids = getAllTaskIids(projectId);
+
+    const deleteTransaction = db.transaction(() => {
+      for (const iid of dbIssueIids) {
+        if (!gitlabIssueIids.has(iid)) {
+          db.prepare("DELETE FROM issues WHERE project_id = ? AND gitlab_iid = ?").run(projectId, iid);
+          deletedIssues++;
+        }
+      }
+      for (const iid of dbTaskIids) {
+        if (!gitlabTaskIids.has(iid)) {
+          db.prepare("DELETE FROM tasks WHERE project_id = ? AND gitlab_iid = ?").run(projectId, iid);
+          deletedTasks++;
+        }
+      }
+    });
+    deleteTransaction();
+  }
+
   // プロジェクトの同期日時を更新
   db.prepare("UPDATE projects SET synced_at = ? WHERE id = ?").run(
     new Date().toISOString(),
     projectId
   );
 
-  return { issues: issues.length, tasks: tasks.length };
+  return {
+    issues: issues.length,
+    tasks: tasks.length,
+    mode: isFullSync ? "full" : "diff",
+    ...(isFullSync ? { deletedIssues, deletedTasks } : {}),
+  };
 }
 
 /** 個別Issue同期: 1件のIssue + 配下Taskを同期 */
