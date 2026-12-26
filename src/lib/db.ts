@@ -92,5 +92,14 @@ function initTables(db: Database.Database): void {
       closed_count INTEGER NOT NULL,
       UNIQUE(date, project_id, milestone, label)
     );
+
+    -- パフォーマンス用インデックス
+    CREATE INDEX IF NOT EXISTS idx_tasks_parent_issue_id ON tasks(parent_issue_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
+    CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
+    CREATE INDEX IF NOT EXISTS idx_issues_project_status ON issues(project_id, status);
+    CREATE INDEX IF NOT EXISTS idx_issues_milestone ON issues(milestone);
+    CREATE INDEX IF NOT EXISTS idx_available_hours_date ON available_hours(member_id, date);
+    CREATE INDEX IF NOT EXISTS idx_snapshots_date ON daily_snapshots(project_id, date);
   `);
 }

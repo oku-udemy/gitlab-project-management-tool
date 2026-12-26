@@ -80,12 +80,14 @@ export async function GET(request: NextRequest) {
       )
       .all(...queryParams, perPage, offset) as Issue[];
 
-    // 各Issueの配下Taskを取得
-    const issuesWithTasks = issues.map((issue) => {
-      let taskWhere = "WHERE t.parent_issue_id = ?";
-      const taskParams: (string | number)[] = [issue.id];
+    // ページ内の全IssueのTaskを一括取得（N+1解消）
+    const issueIds = issues.map((i) => i.id);
+    let allTasks: Task[] = [];
 
-      // Task側にもフィルタ適用
+    if (issueIds.length > 0) {
+      let taskWhere = `WHERE t.parent_issue_id IN (${issueIds.map(() => "?").join(",")})`;
+      const taskParams: (string | number)[] = [...issueIds];
+
       if (label) {
         taskWhere += " AND t.labels LIKE ?";
         taskParams.push(`%"${label}"%`);
@@ -95,11 +97,22 @@ export async function GET(request: NextRequest) {
         taskParams.push(status);
       }
 
-      const tasks = db
+      allTasks = db
         .prepare(`SELECT t.* FROM tasks t ${taskWhere} ORDER BY t.gitlab_iid ASC`)
         .all(...taskParams) as Task[];
+    }
 
-      // 担当者名の解決
+    // IssueごとにTaskをグルーピング
+    const tasksByIssueId = new Map<number, Task[]>();
+    for (const task of allTasks) {
+      const list = tasksByIssueId.get(task.parent_issue_id!) || [];
+      list.push(task);
+      tasksByIssueId.set(task.parent_issue_id!, list);
+    }
+
+    const issuesWithTasks = issues.map((issue) => {
+      const tasks = tasksByIssueId.get(issue.id) || [];
+
       const assigneeIds: number[] = JSON.parse(issue.assignee_ids || "[]");
       const assigneeNames = assigneeIds
         .map((id) => memberMap.get(id))
