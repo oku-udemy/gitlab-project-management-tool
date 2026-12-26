@@ -40,7 +40,10 @@ export function ensureProject(): number {
   return result.lastInsertRowid as number;
 }
 
-/** メンバーをDBに登録する（config.yamlから） */
+/**
+ * メンバーをDBに登録する（config.yamlから）
+ * default_hours_per_day, is_active はUI管理のため上書きしない
+ */
 export function syncMembers(): void {
   const db = getDb();
   const config = getConfig();

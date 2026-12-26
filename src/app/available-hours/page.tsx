@@ -67,12 +67,12 @@ export default function AvailableHoursPage() {
     (d) => d.getFullYear() === selectedYear && d.getMonth() + 1 === selectedMonth
   );
 
-  // メンバー取得
+  // メンバー取得（有効メンバーのみ）
   useEffect(() => {
     fetch("/api/init", { method: "POST" })
       .then(() => fetch("/api/members"))
       .then((r) => r.json())
-      .then(setMembers)
+      .then((data: Member[]) => setMembers(data.filter((m) => m.is_active)))
       .catch(() => setError("メンバー情報の取得に失敗しました"));
   }, []);
 
@@ -271,6 +271,7 @@ export default function AvailableHoursPage() {
                   const dateStr = formatDateStr(d);
                   const val = hoursData[member.id]?.[dateStr] ?? 0;
                   const isWeekend = d.getDay() === 0 || d.getDay() === 6;
+                  const defaultH = member.default_hours_per_day;
                   return (
                     <td key={dateStr} style={{ textAlign: "center", background: isWeekend ? "#f1f5f9" : undefined }}>
                       <input
@@ -281,7 +282,7 @@ export default function AvailableHoursPage() {
                         max="24"
                         style={{ width: 50, textAlign: "center", fontSize: 13, padding: "3px" }}
                         value={val || ""}
-                        placeholder="0"
+                        placeholder={defaultH != null ? String(defaultH) : "0"}
                         onChange={(e) => handleChange(member.id, dateStr, e.target.value)}
                       />
                     </td>
@@ -293,13 +294,31 @@ export default function AvailableHoursPage() {
                 <td style={{ textAlign: "center", fontWeight: 600, fontSize: 13 }}>
                   {monthTotal(member.id)}h
                 </td>
-                <td>
+                <td style={{ display: "flex", gap: 4 }}>
+                  {member.default_hours_per_day != null && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      title="平日の未入力セルに標準稼働時間を適用"
+                      onClick={() => {
+                        const updated = { ...(hoursData[member.id] || {}) };
+                        for (const d of displayDates) {
+                          if (d.getDay() !== 0 && d.getDay() !== 6) {
+                            const ds = formatDateStr(d);
+                            if (!updated[ds]) updated[ds] = member.default_hours_per_day!;
+                          }
+                        }
+                        setHoursData((prev) => ({ ...prev, [member.id]: updated }));
+                      }}
+                    >
+                      初期値
+                    </button>
+                  )}
                   <button
                     className="btn btn-primary btn-sm"
                     onClick={() => handleSave(member.id)}
                     disabled={saving === member.id}
                   >
-                    {saving === member.id ? <span className="spinner" /> : "💾"}
+                    {saving === member.id ? <span className="spinner" /> : "保存"}
                   </button>
                 </td>
               </tr>

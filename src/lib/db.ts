@@ -71,7 +71,9 @@ function initTables(db: Database.Database): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       gitlab_user_id INTEGER NOT NULL UNIQUE,
       name TEXT NOT NULL,
-      username TEXT NOT NULL
+      username TEXT NOT NULL,
+      default_hours_per_day REAL,
+      is_active INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS available_hours (
@@ -93,6 +95,21 @@ function initTables(db: Database.Database): void {
       UNIQUE(date, project_id, milestone, label)
     );
 
+    -- membersテーブルのカラム追加（既存DBへのマイグレーション）
+    -- SQLiteはIF NOT EXISTSがALTER TABLEに使えないのでPRAGMAで確認
+  `);
+
+  // membersテーブルに新カラムがなければ追加
+  const cols = db.pragma("table_info(members)") as { name: string }[];
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has("default_hours_per_day")) {
+    db.exec("ALTER TABLE members ADD COLUMN default_hours_per_day REAL");
+  }
+  if (!colNames.has("is_active")) {
+    db.exec("ALTER TABLE members ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1");
+  }
+
+  db.exec(`
     -- パフォーマンス用インデックス
     CREATE INDEX IF NOT EXISTS idx_tasks_parent_issue_id ON tasks(parent_issue_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
