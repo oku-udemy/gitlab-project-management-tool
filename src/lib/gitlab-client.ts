@@ -63,6 +63,59 @@ export async function fetchParentMap(): Promise<Record<number, number>> {
 }
 
 // ---------------------------------------------------------------------------
+// Task作成
+// ---------------------------------------------------------------------------
+
+/** 新規TaskをGitLabに作成する */
+export async function createTask(params: {
+  title: string;
+  parent_issue_iid: number;
+  assignee_ids?: number[];
+  labels?: string;
+  description?: string;
+  start_date?: string | null;
+  due_date?: string | null;
+}): Promise<GitLabIssue> {
+  if (USE_STUB) {
+    const { STUB_MEMBERS } = await import("./gitlab-stub");
+    const parentIssue = STUB_ISSUES.find((i) => i.iid === params.parent_issue_iid);
+    if (!parentIssue) throw new Error(`Parent Issue #${params.parent_issue_iid} not found`);
+
+    // 新しいiidを採番（現在の最大値+1）
+    const maxIid = STUB_TASKS.reduce((max, t) => Math.max(max, t.iid), 0);
+    const newIid = maxIid + 1;
+
+    const assignees = (params.assignee_ids ?? [])
+      .map((id) => STUB_MEMBERS.find((m) => m.id === id))
+      .filter((m): m is NonNullable<typeof m> => m != null);
+
+    const labelsArr = params.labels ? params.labels.split(",") : [...parentIssue.labels];
+
+    const now = new Date().toISOString();
+    const newTask: GitLabIssue = {
+      iid: newIid,
+      title: params.title,
+      state: "opened",
+      assignees,
+      due_date: params.due_date ?? null,
+      start_date: params.start_date ?? null,
+      milestone: null,
+      labels: labelsArr,
+      updated_at: now,
+      description: params.description ?? `${params.title}の作業内容。`,
+      issue_type: "task",
+    };
+
+    STUB_TASKS.push(newTask);
+    STUB_PARENT_MAP[newIid] = params.parent_issue_iid;
+
+    return { ...newTask };
+  }
+  // 実環境: POST /projects/:id/issues + リンク設定
+  throw new Error("Real GitLab API not implemented");
+}
+
+// ---------------------------------------------------------------------------
 // Issue/Task更新
 // ---------------------------------------------------------------------------
 

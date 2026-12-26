@@ -84,6 +84,13 @@ export default function IssuesPage() {
   const [taskEditData, setTaskEditData] = useState<TaskEditState | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // 新規タスク作成状態
+  const [creatingTaskFor, setCreatingTaskFor] = useState<number | null>(null);
+  const [newTaskData, setNewTaskData] = useState<TaskEditState>({
+    title: "", status: "opened", assignee_ids: [],
+    start_date: "", due_date: "", estimate_hours: "", spent_hours: "",
+  });
+
   // 初期化（DB + スタブデータ投入）
   useEffect(() => {
     async function init() {
@@ -262,6 +269,45 @@ export default function IssuesPage() {
     }
   }
 
+  // 新規タスク作成
+  function startCreateTask(issueIid: number) {
+    setCreatingTaskFor(issueIid);
+    setNewTaskData({
+      title: "", status: "opened", assignee_ids: [],
+      start_date: "", due_date: "", estimate_hours: "", spent_hours: "",
+    });
+  }
+
+  async function handleCreateTask(parentIssueIid: number) {
+    if (!newTaskData.title.trim()) {
+      setError("タイトルを入力してください");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: newTaskData.title,
+          parent_issue_iid: parentIssueIid,
+          assignee_ids: newTaskData.assignee_ids,
+          start_date: newTaskData.start_date || null,
+          due_date: newTaskData.due_date || null,
+          estimate_hours: newTaskData.estimate_hours ? parseFloat(newTaskData.estimate_hours) : null,
+        }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      setCreatingTaskFor(null);
+      await fetchData();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   // アコーディオン切り替え
   function toggleExpand(issueId: number) {
     setExpanded((prev) => {
@@ -372,6 +418,12 @@ export default function IssuesPage() {
                     onCancelEditTask={() => { setEditingTask(null); setTaskEditData(null); }}
                     onSaveTask={(iid) => handleSaveTask(iid)}
                     onTaskEditChange={(data) => setTaskEditData(data)}
+                    creatingTask={creatingTaskFor === issue.gitlab_iid}
+                    newTaskData={creatingTaskFor === issue.gitlab_iid ? newTaskData : null}
+                    onStartCreateTask={() => startCreateTask(issue.gitlab_iid)}
+                    onCancelCreateTask={() => setCreatingTaskFor(null)}
+                    onSaveCreateTask={() => handleCreateTask(issue.gitlab_iid)}
+                    onNewTaskChange={(data) => setNewTaskData(data)}
                   />
                 );
               })}
@@ -411,6 +463,12 @@ interface IssueRowProps {
   onCancelEditTask: () => void;
   onSaveTask: (iid: number) => void;
   onTaskEditChange: (data: TaskEditState) => void;
+  creatingTask: boolean;
+  newTaskData: TaskEditState | null;
+  onStartCreateTask: () => void;
+  onCancelCreateTask: () => void;
+  onSaveCreateTask: () => void;
+  onNewTaskChange: (data: TaskEditState) => void;
 }
 
 function IssueRow({
@@ -434,9 +492,13 @@ function IssueRow({
   onCancelEditTask,
   onSaveTask,
   onTaskEditChange,
+  creatingTask,
+  newTaskData,
+  onStartCreateTask,
+  onCancelCreateTask,
+  onSaveCreateTask,
+  onNewTaskChange,
 }: IssueRowProps) {
-  const hasTasks = issue.tasks.length > 0;
-
   return (
     <>
       {/* Issue行 */}
@@ -452,10 +514,10 @@ function IssueRow({
             />
           ) : (
             <span
-              style={{ cursor: hasTasks ? "pointer" : "default" }}
-              onClick={hasTasks ? onToggle : undefined}
+              style={{ cursor: "pointer" }}
+              onClick={onToggle}
             >
-              {hasTasks && <span style={{ marginRight: 6 }}>{isExpanded ? "▼" : "▶"}</span>}
+              <span style={{ marginRight: 6 }}>{isExpanded ? "▼" : "▶"}</span>
               {issue.title}
             </span>
           )}
@@ -549,7 +611,7 @@ function IssueRow({
       </tr>
 
       {/* Task一覧（展開時） */}
-      {isExpanded && issue.tasks.length > 0 && (
+      {isExpanded && (
         <tr>
           <td colSpan={9} style={{ padding: "0 0 0 32px", background: "#f8fafc" }}>
             <table className="nested-table" style={{ margin: "8px 0" }}>
@@ -585,8 +647,88 @@ function IssueRow({
                     />
                   );
                 })}
+                {/* 新規タスク作成行 */}
+                {creatingTask && newTaskData && (
+                  <tr style={{ background: "#ecfdf5" }}>
+                    <td style={{ fontSize: 12, color: "#10b981", fontWeight: 600 }}>NEW</td>
+                    <td>
+                      <input
+                        className="input"
+                        style={{ width: "100%", fontSize: 12 }}
+                        value={newTaskData.title}
+                        onChange={(e) => onNewTaskChange({ ...newTaskData, title: e.target.value })}
+                        placeholder="タスク名を入力"
+                        autoFocus
+                      />
+                    </td>
+                    <td><span className="badge badge-open">open</span></td>
+                    <td>
+                      <select
+                        className="select"
+                        style={{ fontSize: 11, padding: "2px 4px" }}
+                        value={newTaskData.assignee_ids[0] ?? ""}
+                        onChange={(e) => onNewTaskChange({
+                          ...newTaskData,
+                          assignee_ids: e.target.value ? [Number(e.target.value)] : [],
+                        })}
+                      >
+                        <option value="">-</option>
+                        {members.map((m) => <option key={m.gitlab_user_id} value={m.gitlab_user_id}>{m.name}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        className="input"
+                        type="date"
+                        style={{ fontSize: 11, padding: "2px 4px" }}
+                        value={newTaskData.start_date}
+                        onChange={(e) => onNewTaskChange({ ...newTaskData, start_date: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        className="input"
+                        type="date"
+                        style={{ fontSize: 11, padding: "2px 4px" }}
+                        value={newTaskData.due_date}
+                        onChange={(e) => onNewTaskChange({ ...newTaskData, due_date: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        className="input"
+                        type="number"
+                        step="0.5"
+                        style={{ width: 50, fontSize: 11, padding: "2px 4px" }}
+                        value={newTaskData.estimate_hours}
+                        onChange={(e) => onNewTaskChange({ ...newTaskData, estimate_hours: e.target.value })}
+                        placeholder="-"
+                      />
+                    </td>
+                    <td>-</td>
+                    <td style={{ fontSize: 11, color: "#64748b" }}>-</td>
+                    <td>
+                      <div style={{ display: "flex", gap: 2 }}>
+                        <button className="btn-icon" title="作成" onClick={onSaveCreateTask} disabled={saving}>
+                          {saving ? <span className="spinner" /> : "💾"}
+                        </button>
+                        <button className="btn-icon" title="キャンセル" onClick={onCancelCreateTask}>✖</button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
+            {/* タスク追加ボタン */}
+            {!creatingTask && (
+              <button
+                className="btn"
+                style={{ fontSize: 12, padding: "4px 12px", marginBottom: 8 }}
+                onClick={onStartCreateTask}
+              >
+                ＋ タスク追加
+              </button>
+            )}
           </td>
         </tr>
       )}

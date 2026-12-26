@@ -1,6 +1,7 @@
 /**
- * Task更新API
+ * Task API
  *
+ * POST: 新規Task作成（親Issueのラベルを継承）
  * PUT: Task情報をGitLabに書き戻し、成功ならDBキャッシュも更新
  * 見積もり/実績時間はdescription埋め込み方式で管理する
  */
@@ -9,10 +10,77 @@ import { getDb } from "@/lib/db";
 import { ensureProject } from "@/lib/sync";
 import {
   updateIssue as updateGitLabIssue,
+  createTask as createGitLabTask,
   parsePmMeta,
   updatePmMeta,
   fetchTask,
 } from "@/lib/gitlab-client";
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const { title, parent_issue_iid, assignee_ids, start_date, due_date, estimate_hours } = body;
+
+    if (!title || !parent_issue_iid) {
+      return NextResponse.json(
+        { error: "title and parent_issue_iid are required" },
+        { status: 400 }
+      );
+    }
+
+    // pm-meta付きdescriptionを生成
+    let description = `${title}の作業内容。`;
+    if (estimate_hours != null && estimate_hours > 0) {
+      description += `\n\n<!-- pm-meta: {"estimate_hours": ${estimate_hours}, "spent_hours": null} -->`;
+    }
+
+    const created = await createGitLabTask({
+      title,
+      parent_issue_iid,
+      assignee_ids: assignee_ids ?? [],
+      description,
+      start_date: start_date || null,
+      due_date: due_date || null,
+    });
+
+    const meta = parsePmMeta(created.description);
+
+    // DBキャッシュにINSERT
+    const db = getDb();
+    const projectId = ensureProject();
+
+    // 親IssueのDB idを取得
+    const parentRow = db.prepare(
+      "SELECT id FROM issues WHERE project_id = ? AND gitlab_iid = ?"
+    ).get(projectId, parent_issue_iid) as { id: number } | undefined;
+
+    db.prepare(`
+      INSERT INTO tasks (
+        gitlab_iid, project_id, parent_issue_id, title, status,
+        assignee_ids, start_date, due_date, labels,
+        estimate_hours, spent_hours, updated_at, synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      created.iid,
+      projectId,
+      parentRow?.id ?? null,
+      created.title,
+      created.state,
+      JSON.stringify(created.assignees.map((a) => a.id)),
+      created.start_date ?? null,
+      created.due_date,
+      JSON.stringify(created.labels),
+      meta.estimate_hours,
+      meta.spent_hours,
+      created.updated_at,
+      new Date().toISOString()
+    );
+
+    return NextResponse.json({ success: true, data: { ...created, ...meta } });
+  } catch (error) {
+    return NextResponse.json({ error: String(error) }, { status: 500 });
+  }
+}
 
 export async function PUT(request: NextRequest) {
   try {

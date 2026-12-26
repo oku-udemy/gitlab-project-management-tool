@@ -183,7 +183,7 @@ export default function BurndownPage() {
               />
               <Tooltip
                 labelFormatter={(label) => `日付: ${label}`}
-                formatter={(value: number, name: string) => [
+                formatter={(value, name) => [
                   `${value}件`,
                   name === "remaining" ? "実績" : "理想",
                 ]}
