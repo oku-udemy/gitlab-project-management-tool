@@ -1,0 +1,36 @@
+# GitLab PJ管理システム 設定ファイル
+# サーバ側で管理し、画面は設けない
+
+gitlab:
+  url: "https://gitlab.example.com"
+  token: "glpat-xxxxxxxxxxxxxxxxxxxx"
+  project_id: 123
+
+# カンバンボードの列定義（Open/Closedは固定で自動追加）
+kanban:
+  columns:
+    - label: "To Do"
+      order: 1
+    - label: "In Progress"
+      order: 2
+    - label: "In Review"
+      order: 3
+
+# メンバー一覧（手動登録）
+members:
+  - gitlab_user_id: 10
+    name: "田中太郎"
+    username: "tanaka"
+  - gitlab_user_id: 11
+    name: "山田花子"
+    username: "yamada"
+  - gitlab_user_id: 12
+    name: "佐藤一郎"
+    username: "sato"
+  - gitlab_user_id: 13
+    name: "鈴木次郎"
+    username: "suzuki"
+
+# 日次スナップショット取得スケジュール
+snapshot:
+  cron: "0 1 * * *"

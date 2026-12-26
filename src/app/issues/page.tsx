@@ -1,0 +1,750 @@
+/**
+ * Issue / Task 一覧ページ
+ *
+ * 設計書7.1に基づくメイン画面。
+ * - Issue一覧のアコーディオンでTask展開
+ * - フィルタ（MS・ラベル・ステータス・担当者）
+ * - インライン編集・保存
+ * - 個別同期・一括同期
+ */
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import Pagination from "@/components/Pagination";
+import ErrorDialog from "@/components/ErrorDialog";
+import { Issue, Task, Member } from "@/types";
+
+/** 日付表示のフォーマット（M/D形式） */
+function formatDate(dateStr: string | null): string {
+  if (!dateStr) return "-";
+  const d = new Date(dateStr);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+/** 日時表示のフォーマット（M/D H:mm形式） */
+function formatDateTime(dateStr: string | null): string {
+  if (!dateStr) return "-";
+  const d = new Date(dateStr);
+  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------------------
+// Issue行の編集状態型
+// ---------------------------------------------------------------------------
+interface IssueEditState {
+  title: string;
+  status: string;
+  assignee_ids: number[];
+  due_date: string;
+  milestone: string;
+  labels: string[];
+}
+
+interface TaskEditState {
+  title: string;
+  status: string;
+  assignee_ids: number[];
+  start_date: string;
+  due_date: string;
+  estimate_hours: string;
+  spent_hours: string;
+}
+
+// ---------------------------------------------------------------------------
+// メインコンポーネント
+// ---------------------------------------------------------------------------
+export default function IssuesPage() {
+  // 一覧データ
+  const [issues, setIssues] = useState<(Issue & { tasks: (Task & { assignee_names: string[] })[]; assignee_names: string[] })[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [initialized, setInitialized] = useState(false);
+
+  // ページネーション
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+
+  // フィルタ
+  const [milestones, setMilestones] = useState<{ title: string }[]>([]);
+  const [labels, setLabels] = useState<{ name: string }[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [filterMs, setFilterMs] = useState("");
+  const [filterLabel, setFilterLabel] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterAssignee, setFilterAssignee] = useState("");
+
+  // アコーディオン展開状態
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+
+  // 編集状態
+  const [editingIssue, setEditingIssue] = useState<number | null>(null);
+  const [issueEditData, setIssueEditData] = useState<IssueEditState | null>(null);
+  const [editingTask, setEditingTask] = useState<number | null>(null);
+  const [taskEditData, setTaskEditData] = useState<TaskEditState | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // 初期化（DB + スタブデータ投入）
+  useEffect(() => {
+    async function init() {
+      try {
+        await fetch("/api/init", { method: "POST" });
+        setInitialized(true);
+      } catch {
+        setError("初期化に失敗しました");
+      }
+    }
+    init();
+  }, []);
+
+  // フィルタ選択肢の取得
+  useEffect(() => {
+    if (!initialized) return;
+    Promise.all([
+      fetch("/api/milestones").then((r) => r.json()),
+      fetch("/api/labels").then((r) => r.json()),
+      fetch("/api/members").then((r) => r.json()),
+    ]).then(([ms, lbl, mem]) => {
+      setMilestones(ms);
+      setLabels(lbl);
+      setMembers(mem);
+    });
+  }, [initialized]);
+
+  // データ取得
+  const fetchData = useCallback(async () => {
+    if (!initialized) return;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (filterMs) params.set("milestone", filterMs);
+      if (filterLabel) params.set("label", filterLabel);
+      if (filterStatus) params.set("status", filterStatus);
+      if (filterAssignee) params.set("assignee", filterAssignee);
+      params.set("page", String(page));
+      params.set("per_page", "20");
+
+      const res = await fetch(`/api/issues?${params}`);
+      const json = await res.json();
+      setIssues(json.data);
+      setTotalPages(json.total_pages);
+    } catch {
+      setError("データの取得に失敗しました");
+    } finally {
+      setLoading(false);
+    }
+  }, [initialized, filterMs, filterLabel, filterStatus, filterAssignee, page]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
+
+  // 一括同期
+  async function handleSyncAll() {
+    setSyncing(true);
+    try {
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "all" }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      await fetchData();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  // 個別Issue同期
+  async function handleSyncIssue(iid: number) {
+    try {
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "issue", iid }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      await fetchData();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Issue編集開始
+  function startEditIssue(issue: Issue & { assignee_names: string[] }) {
+    setEditingIssue(issue.gitlab_iid);
+    setIssueEditData({
+      title: issue.title,
+      status: issue.status,
+      assignee_ids: JSON.parse(issue.assignee_ids || "[]"),
+      due_date: issue.due_date || "",
+      milestone: issue.milestone || "",
+      labels: JSON.parse(issue.labels || "[]"),
+    });
+  }
+
+  // Issue保存
+  async function handleSaveIssue(iid: number) {
+    if (!issueEditData) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/issues", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          iid,
+          title: issueEditData.title,
+          state_event: issueEditData.status === "closed" ? "close" : "reopen",
+          assignee_ids: issueEditData.assignee_ids,
+          due_date: issueEditData.due_date || null,
+          milestone: issueEditData.milestone || null,
+          labels: issueEditData.labels.join(","),
+        }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      setEditingIssue(null);
+      setIssueEditData(null);
+      await fetchData();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // Task編集開始
+  function startEditTask(task: Task) {
+    setEditingTask(task.gitlab_iid);
+    setTaskEditData({
+      title: task.title,
+      status: task.status,
+      assignee_ids: JSON.parse(task.assignee_ids || "[]"),
+      start_date: task.start_date || "",
+      due_date: task.due_date || "",
+      estimate_hours: task.estimate_hours != null ? String(task.estimate_hours) : "",
+      spent_hours: task.spent_hours != null ? String(task.spent_hours) : "",
+    });
+  }
+
+  // Task保存
+  async function handleSaveTask(iid: number) {
+    if (!taskEditData) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          iid,
+          title: taskEditData.title,
+          state_event: taskEditData.status === "closed" ? "close" : "reopen",
+          assignee_ids: taskEditData.assignee_ids,
+          start_date: taskEditData.start_date || null,
+          due_date: taskEditData.due_date || null,
+          estimate_hours: taskEditData.estimate_hours ? parseFloat(taskEditData.estimate_hours) : null,
+          spent_hours: taskEditData.spent_hours ? parseFloat(taskEditData.spent_hours) : null,
+        }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      setEditingTask(null);
+      setTaskEditData(null);
+      await fetchData();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // アコーディオン切り替え
+  function toggleExpand(issueId: number) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(issueId)) next.delete(issueId);
+      else next.add(issueId);
+      return next;
+    });
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+        <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Issue / Task 一覧</h2>
+        <button
+          className="btn btn-primary"
+          onClick={handleSyncAll}
+          disabled={syncing}
+        >
+          {syncing ? <><span className="spinner" /> 同期中...</> : "一括同期"}
+        </button>
+      </div>
+
+      {/* フィルタバー */}
+      <div style={{ display: "flex", gap: 12, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
+        <label style={{ fontSize: 13 }}>
+          MS:
+          <select className="select" style={{ marginLeft: 4 }} value={filterMs} onChange={(e) => { setFilterMs(e.target.value); setPage(1); }}>
+            <option value="">全て</option>
+            {milestones.map((m) => <option key={m.title} value={m.title}>{m.title}</option>)}
+          </select>
+        </label>
+        <label style={{ fontSize: 13 }}>
+          ラベル:
+          <select className="select" style={{ marginLeft: 4 }} value={filterLabel} onChange={(e) => { setFilterLabel(e.target.value); setPage(1); }}>
+            <option value="">全て</option>
+            {labels.map((l) => <option key={l.name} value={l.name}>{l.name}</option>)}
+          </select>
+        </label>
+        <label style={{ fontSize: 13 }}>
+          ステータス:
+          <select className="select" style={{ marginLeft: 4 }} value={filterStatus} onChange={(e) => { setFilterStatus(e.target.value); setPage(1); }}>
+            <option value="">全て</option>
+            <option value="opened">Open</option>
+            <option value="closed">Closed</option>
+          </select>
+        </label>
+        <label style={{ fontSize: 13 }}>
+          担当者:
+          <select className="select" style={{ marginLeft: 4 }} value={filterAssignee} onChange={(e) => { setFilterAssignee(e.target.value); setPage(1); }}>
+            <option value="">全て</option>
+            {members.map((m) => <option key={m.gitlab_user_id} value={String(m.gitlab_user_id)}>{m.name}</option>)}
+          </select>
+        </label>
+      </div>
+
+      {/* テーブル */}
+      {loading ? (
+        <div style={{ padding: 40, textAlign: "center" }}>
+          <span className="spinner" style={{ width: 24, height: 24 }} />
+          <p style={{ marginTop: 8, color: "#64748b", fontSize: 14 }}>読み込み中...</p>
+        </div>
+      ) : issues.length === 0 ? (
+        <p style={{ color: "#64748b", fontSize: 14, textAlign: "center", padding: 40 }}>
+          該当するIssueがありません
+        </p>
+      ) : (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th style={{ width: 60 }}>IID</th>
+                <th>タイトル</th>
+                <th style={{ width: 80 }}>状態</th>
+                <th style={{ width: 100 }}>担当者</th>
+                <th style={{ width: 90 }}>期限</th>
+                <th style={{ width: 80 }}>MS</th>
+                <th style={{ width: 100 }}>ラベル</th>
+                <th style={{ width: 90 }}>更新日時</th>
+                <th style={{ width: 80 }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {issues.map((issue) => {
+                const isExpanded = expanded.has(issue.id);
+                const isEditing = editingIssue === issue.gitlab_iid;
+
+                return (
+                  <IssueRow
+                    key={issue.id}
+                    issue={issue}
+                    isExpanded={isExpanded}
+                    isEditing={isEditing}
+                    editData={isEditing ? issueEditData : null}
+                    members={members}
+                    milestones={milestones}
+                    labels={labels}
+                    saving={saving}
+                    editingTask={editingTask}
+                    taskEditData={taskEditData}
+                    onToggle={() => toggleExpand(issue.id)}
+                    onSync={() => handleSyncIssue(issue.gitlab_iid)}
+                    onStartEdit={() => startEditIssue(issue)}
+                    onCancelEdit={() => { setEditingIssue(null); setIssueEditData(null); }}
+                    onSave={() => handleSaveIssue(issue.gitlab_iid)}
+                    onEditChange={(data) => setIssueEditData(data)}
+                    onStartEditTask={startEditTask}
+                    onCancelEditTask={() => { setEditingTask(null); setTaskEditData(null); }}
+                    onSaveTask={(iid) => handleSaveTask(iid)}
+                    onTaskEditChange={(data) => setTaskEditData(data)}
+                  />
+                );
+              })}
+            </tbody>
+          </table>
+
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        </>
+      )}
+
+      {error && <ErrorDialog message={error} onClose={() => setError(null)} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Issue行コンポーネント
+// ---------------------------------------------------------------------------
+interface IssueRowProps {
+  issue: Issue & { tasks: (Task & { assignee_names: string[] })[]; assignee_names: string[] };
+  isExpanded: boolean;
+  isEditing: boolean;
+  editData: IssueEditState | null;
+  members: Member[];
+  milestones: { title: string }[];
+  labels: { name: string }[];
+  saving: boolean;
+  editingTask: number | null;
+  taskEditData: TaskEditState | null;
+  onToggle: () => void;
+  onSync: () => void;
+  onStartEdit: () => void;
+  onCancelEdit: () => void;
+  onSave: () => void;
+  onEditChange: (data: IssueEditState) => void;
+  onStartEditTask: (task: Task) => void;
+  onCancelEditTask: () => void;
+  onSaveTask: (iid: number) => void;
+  onTaskEditChange: (data: TaskEditState) => void;
+}
+
+function IssueRow({
+  issue,
+  isExpanded,
+  isEditing,
+  editData,
+  members,
+  milestones,
+  labels: labelOptions,
+  saving,
+  editingTask,
+  taskEditData,
+  onToggle,
+  onSync,
+  onStartEdit,
+  onCancelEdit,
+  onSave,
+  onEditChange,
+  onStartEditTask,
+  onCancelEditTask,
+  onSaveTask,
+  onTaskEditChange,
+}: IssueRowProps) {
+  const hasTasks = issue.tasks.length > 0;
+
+  return (
+    <>
+      {/* Issue行 */}
+      <tr style={{ background: isEditing ? "#fefce8" : undefined }}>
+        <td style={{ fontWeight: 600, color: "#6366f1" }}>#{issue.gitlab_iid}</td>
+        <td>
+          {isEditing && editData ? (
+            <input
+              className="input"
+              style={{ width: "100%" }}
+              value={editData.title}
+              onChange={(e) => onEditChange({ ...editData, title: e.target.value })}
+            />
+          ) : (
+            <span
+              style={{ cursor: hasTasks ? "pointer" : "default" }}
+              onClick={hasTasks ? onToggle : undefined}
+            >
+              {hasTasks && <span style={{ marginRight: 6 }}>{isExpanded ? "▼" : "▶"}</span>}
+              {issue.title}
+            </span>
+          )}
+        </td>
+        <td>
+          {isEditing && editData ? (
+            <select
+              className="select"
+              style={{ fontSize: 12 }}
+              value={editData.status}
+              onChange={(e) => onEditChange({ ...editData, status: e.target.value })}
+            >
+              <option value="opened">open</option>
+              <option value="closed">closed</option>
+            </select>
+          ) : (
+            <span className={`badge ${issue.status === "opened" ? "badge-open" : "badge-closed"}`}>
+              {issue.status === "opened" ? "open" : "closed"}
+            </span>
+          )}
+        </td>
+        <td>
+          {isEditing && editData ? (
+            <select
+              className="select"
+              style={{ fontSize: 12 }}
+              value={editData.assignee_ids[0] ?? ""}
+              onChange={(e) => onEditChange({
+                ...editData,
+                assignee_ids: e.target.value ? [Number(e.target.value)] : [],
+              })}
+            >
+              <option value="">-</option>
+              {members.map((m) => <option key={m.gitlab_user_id} value={m.gitlab_user_id}>{m.name}</option>)}
+            </select>
+          ) : (
+            <span style={{ fontSize: 13 }}>{issue.assignee_names.join(", ") || "-"}</span>
+          )}
+        </td>
+        <td>
+          {isEditing && editData ? (
+            <input
+              className="input"
+              type="date"
+              style={{ fontSize: 12 }}
+              value={editData.due_date}
+              onChange={(e) => onEditChange({ ...editData, due_date: e.target.value })}
+            />
+          ) : (
+            formatDate(issue.due_date)
+          )}
+        </td>
+        <td>
+          {isEditing && editData ? (
+            <select
+              className="select"
+              style={{ fontSize: 12 }}
+              value={editData.milestone}
+              onChange={(e) => onEditChange({ ...editData, milestone: e.target.value })}
+            >
+              <option value="">-</option>
+              {milestones.map((m) => <option key={m.title} value={m.title}>{m.title}</option>)}
+            </select>
+          ) : (
+            <span style={{ fontSize: 13 }}>{issue.milestone || "-"}</span>
+          )}
+        </td>
+        <td>
+          <span style={{ fontSize: 12 }}>
+            {JSON.parse(issue.labels || "[]").join(", ") || "-"}
+          </span>
+        </td>
+        <td style={{ fontSize: 12, color: "#64748b" }}>{formatDateTime(issue.updated_at)}</td>
+        <td>
+          <div style={{ display: "flex", gap: 2 }}>
+            {isEditing ? (
+              <>
+                <button className="btn-icon" title="保存" onClick={onSave} disabled={saving}>
+                  {saving ? <span className="spinner" /> : "💾"}
+                </button>
+                <button className="btn-icon" title="キャンセル" onClick={onCancelEdit}>✖</button>
+              </>
+            ) : (
+              <>
+                <button className="btn-icon" title="編集" onClick={onStartEdit}>✏️</button>
+                <button className="btn-icon" title="同期" onClick={onSync}>🔄</button>
+              </>
+            )}
+          </div>
+        </td>
+      </tr>
+
+      {/* Task一覧（展開時） */}
+      {isExpanded && issue.tasks.length > 0 && (
+        <tr>
+          <td colSpan={9} style={{ padding: "0 0 0 32px", background: "#f8fafc" }}>
+            <table className="nested-table" style={{ margin: "8px 0" }}>
+              <thead>
+                <tr>
+                  <th style={{ width: 55 }}>IID</th>
+                  <th>タイトル</th>
+                  <th style={{ width: 75 }}>状態</th>
+                  <th style={{ width: 90 }}>担当</th>
+                  <th style={{ width: 85 }}>開始</th>
+                  <th style={{ width: 85 }}>終了</th>
+                  <th style={{ width: 55 }}>見積</th>
+                  <th style={{ width: 55 }}>実績</th>
+                  <th style={{ width: 85 }}>更新</th>
+                  <th style={{ width: 70 }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {issue.tasks.map((task) => {
+                  const isTaskEditing = editingTask === task.gitlab_iid;
+                  return (
+                    <TaskRow
+                      key={task.id}
+                      task={task}
+                      isEditing={isTaskEditing}
+                      editData={isTaskEditing ? taskEditData : null}
+                      members={members}
+                      saving={saving}
+                      onStartEdit={() => onStartEditTask(task)}
+                      onCancelEdit={onCancelEditTask}
+                      onSave={() => onSaveTask(task.gitlab_iid)}
+                      onEditChange={onTaskEditChange}
+                    />
+                  );
+                })}
+              </tbody>
+            </table>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Task行コンポーネント
+// ---------------------------------------------------------------------------
+interface TaskRowProps {
+  task: Task & { assignee_names: string[] };
+  isEditing: boolean;
+  editData: TaskEditState | null;
+  members: Member[];
+  saving: boolean;
+  onStartEdit: () => void;
+  onCancelEdit: () => void;
+  onSave: () => void;
+  onEditChange: (data: TaskEditState) => void;
+}
+
+function TaskRow({
+  task,
+  isEditing,
+  editData,
+  members,
+  saving,
+  onStartEdit,
+  onCancelEdit,
+  onSave,
+  onEditChange,
+}: TaskRowProps) {
+  return (
+    <tr style={{ background: isEditing ? "#fefce8" : undefined }}>
+      <td style={{ fontWeight: 600, color: "#8b5cf6", fontSize: 12 }}>#{task.gitlab_iid}</td>
+      <td>
+        {isEditing && editData ? (
+          <input
+            className="input"
+            style={{ width: "100%", fontSize: 12 }}
+            value={editData.title}
+            onChange={(e) => onEditChange({ ...editData, title: e.target.value })}
+          />
+        ) : (
+          task.title
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <select
+            className="select"
+            style={{ fontSize: 11, padding: "2px 4px" }}
+            value={editData.status}
+            onChange={(e) => onEditChange({ ...editData, status: e.target.value })}
+          >
+            <option value="opened">open</option>
+            <option value="closed">closed</option>
+          </select>
+        ) : (
+          <span className={`badge ${task.status === "opened" ? "badge-open" : "badge-closed"}`}>
+            {task.status === "opened" ? "open" : "closed"}
+          </span>
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <select
+            className="select"
+            style={{ fontSize: 11, padding: "2px 4px" }}
+            value={editData.assignee_ids[0] ?? ""}
+            onChange={(e) => onEditChange({
+              ...editData,
+              assignee_ids: e.target.value ? [Number(e.target.value)] : [],
+            })}
+          >
+            <option value="">-</option>
+            {members.map((m) => <option key={m.gitlab_user_id} value={m.gitlab_user_id}>{m.name}</option>)}
+          </select>
+        ) : (
+          <span style={{ fontSize: 12 }}>{task.assignee_names.join(", ") || "-"}</span>
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <input
+            className="input"
+            type="date"
+            style={{ fontSize: 11, padding: "2px 4px" }}
+            value={editData.start_date}
+            onChange={(e) => onEditChange({ ...editData, start_date: e.target.value })}
+          />
+        ) : (
+          <span style={{ fontSize: 12 }}>{formatDate(task.start_date)}</span>
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <input
+            className="input"
+            type="date"
+            style={{ fontSize: 11, padding: "2px 4px" }}
+            value={editData.due_date}
+            onChange={(e) => onEditChange({ ...editData, due_date: e.target.value })}
+          />
+        ) : (
+          <span style={{ fontSize: 12 }}>{formatDate(task.due_date)}</span>
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <input
+            className="input"
+            type="number"
+            step="0.5"
+            style={{ width: 50, fontSize: 11, padding: "2px 4px" }}
+            value={editData.estimate_hours}
+            onChange={(e) => onEditChange({ ...editData, estimate_hours: e.target.value })}
+            placeholder="-"
+          />
+        ) : (
+          <span style={{ fontSize: 12 }}>
+            {task.estimate_hours != null ? `${task.estimate_hours}h` : "-"}
+          </span>
+        )}
+      </td>
+      <td>
+        {isEditing && editData ? (
+          <input
+            className="input"
+            type="number"
+            step="0.5"
+            style={{ width: 50, fontSize: 11, padding: "2px 4px" }}
+            value={editData.spent_hours}
+            onChange={(e) => onEditChange({ ...editData, spent_hours: e.target.value })}
+            placeholder="-"
+          />
+        ) : (
+          <span style={{ fontSize: 12 }}>
+            {task.spent_hours != null ? `${task.spent_hours}h` : "-"}
+          </span>
+        )}
+      </td>
+      <td style={{ fontSize: 11, color: "#64748b" }}>{formatDateTime(task.updated_at)}</td>
+      <td>
+        <div style={{ display: "flex", gap: 2 }}>
+          {isEditing ? (
+            <>
+              <button className="btn-icon" title="保存" onClick={onSave} disabled={saving}>
+                {saving ? <span className="spinner" /> : "💾"}
+              </button>
+              <button className="btn-icon" title="キャンセル" onClick={onCancelEdit}>✖</button>
+            </>
+          ) : (
+            <button className="btn-icon" title="編集" onClick={onStartEdit}>✏️</button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
