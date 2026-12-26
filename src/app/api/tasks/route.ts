@@ -87,6 +87,7 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const {
       iid,
+      expected_updated_at,
       estimate_hours,
       spent_hours,
       ...updateParams
@@ -94,6 +95,45 @@ export async function PUT(request: NextRequest) {
 
     if (!iid) {
       return NextResponse.json({ error: "iid is required" }, { status: 400 });
+    }
+
+    // 競合検出: 保存前にGitLab側の最新データを取得して updated_at を比較
+    if (expected_updated_at) {
+      const latest = await fetchTask(iid);
+      if (latest && latest.updated_at !== expected_updated_at) {
+        const db = getDb();
+        const projectId = ensureProject();
+        const meta = parsePmMeta(latest.description);
+
+        db.prepare(`
+          UPDATE tasks SET
+            title = ?, status = ?, assignee_ids = ?,
+            start_date = ?, due_date = ?, labels = ?,
+            estimate_hours = ?, spent_hours = ?,
+            updated_at = ?, synced_at = ?
+          WHERE project_id = ? AND gitlab_iid = ?
+        `).run(
+          latest.title,
+          latest.state,
+          JSON.stringify(latest.assignees.map((a) => a.id)),
+          latest.start_date ?? null,
+          latest.due_date,
+          JSON.stringify(latest.labels),
+          meta.estimate_hours,
+          meta.spent_hours,
+          latest.updated_at,
+          new Date().toISOString(),
+          projectId,
+          iid
+        );
+
+        return NextResponse.json({
+          success: false,
+          conflict: true,
+          message: "GitLab側で更新がありました。最新データに更新しました。",
+          latest: { ...latest, ...meta },
+        }, { status: 409 });
+      }
     }
 
     // 見積もり/実績時間が変更される場合、descriptionを更新

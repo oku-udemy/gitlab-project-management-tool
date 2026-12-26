@@ -24,6 +24,7 @@ export default function KanbanPage() {
   const [data, setData] = useState<KanbanData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [gitlabBaseUrl, setGitlabBaseUrl] = useState<string>("");
 
   // フィルタ
   const [milestones, setMilestones] = useState<{ title: string }[]>([]);
@@ -39,9 +40,13 @@ export default function KanbanPage() {
       fetch("/api/init", { method: "POST" }),
       fetch("/api/milestones").then((r) => r.json()),
       fetch("/api/labels").then((r) => r.json()),
-    ]).then(([, ms, lbl]) => {
+      fetch("/api/config").then((r) => r.json()),
+    ]).then(([, ms, lbl, cfg]) => {
       setMilestones(ms);
       setLabels(lbl);
+      if (cfg.gitlab_url && cfg.project_id) {
+        setGitlabBaseUrl(`${cfg.gitlab_url}/-/issues`);
+      }
     });
   }, []);
 
@@ -129,7 +134,7 @@ export default function KanbanPage() {
       ) : data ? (
         <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 16 }}>
           {data.columns.map((col) => (
-            <KanbanColumnView key={col.label} column={col} />
+            <KanbanColumnView key={col.label} column={col} gitlabBaseUrl={gitlabBaseUrl} />
           ))}
         </div>
       ) : null}
@@ -140,7 +145,7 @@ export default function KanbanPage() {
 }
 
 /** カンバン列コンポーネント */
-function KanbanColumnView({ column }: { column: KanbanColumn }) {
+function KanbanColumnView({ column, gitlabBaseUrl }: { column: KanbanColumn; gitlabBaseUrl: string }) {
   const columnColors: Record<string, string> = {
     Open: "#f1f5f9",
     "To Do": "#fef3c7",
@@ -189,20 +194,33 @@ function KanbanColumnView({ column }: { column: KanbanColumn }) {
           該当なし
         </p>
       ) : (
-        column.cards.map((card) => <KanbanCardView key={`${card.type}-${card.gitlab_iid}`} card={card} />)
+        column.cards.map((card) => <KanbanCardView key={`${card.type}-${card.gitlab_iid}`} card={card} gitlabBaseUrl={gitlabBaseUrl} />)
       )}
     </div>
   );
 }
 
 /** カンバンカードコンポーネント */
-function KanbanCardView({ card }: { card: KanbanCard }) {
+function KanbanCardView({ card, gitlabBaseUrl }: { card: KanbanCard; gitlabBaseUrl: string }) {
   return (
     <div className="kanban-card">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start", marginBottom: 6 }}>
-        <span style={{ fontSize: 11, fontWeight: 600, color: card.type === "issue" ? "#6366f1" : "#8b5cf6" }}>
-          #{card.gitlab_iid}
-        </span>
+        {gitlabBaseUrl ? (
+          <a
+            href={`${gitlabBaseUrl}/${card.gitlab_iid}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ fontSize: 11, fontWeight: 600, color: card.type === "issue" ? "#6366f1" : "#8b5cf6", textDecoration: "none" }}
+            onMouseOver={(e) => (e.currentTarget.style.textDecoration = "underline")}
+            onMouseOut={(e) => (e.currentTarget.style.textDecoration = "none")}
+          >
+            #{card.gitlab_iid}
+          </a>
+        ) : (
+          <span style={{ fontSize: 11, fontWeight: 600, color: card.type === "issue" ? "#6366f1" : "#8b5cf6" }}>
+            #{card.gitlab_iid}
+          </span>
+        )}
         <span
           style={{
             fontSize: 10,

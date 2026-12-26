@@ -38,6 +38,7 @@ interface IssueEditState {
   due_date: string;
   milestone: string;
   labels: string[];
+  updated_at: string;
 }
 
 interface TaskEditState {
@@ -48,6 +49,7 @@ interface TaskEditState {
   due_date: string;
   estimate_hours: string;
   spent_hours: string;
+  updated_at: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,11 +89,19 @@ export default function IssuesPage() {
   // GitLab URL（IIDリンク用）
   const [gitlabBaseUrl, setGitlabBaseUrl] = useState<string>("");
 
+  // 競合検出ダイアログ
+  const [conflict, setConflict] = useState<{
+    type: "issue" | "task";
+    iid: number;
+    message: string;
+  } | null>(null);
+
   // 新規タスク作成状態
   const [creatingTaskFor, setCreatingTaskFor] = useState<number | null>(null);
   const [newTaskData, setNewTaskData] = useState<TaskEditState>({
     title: "", status: "opened", assignee_ids: [],
     start_date: "", due_date: "", estimate_hours: "", spent_hours: "",
+    updated_at: "",
   });
 
   // 初期化（DB + スタブデータ投入）
@@ -198,11 +208,12 @@ export default function IssuesPage() {
       due_date: issue.due_date || "",
       milestone: issue.milestone || "",
       labels: JSON.parse(issue.labels || "[]"),
+      updated_at: issue.updated_at || "",
     });
   }
 
-  // Issue保存
-  async function handleSaveIssue(iid: number) {
+  // Issue保存（force=trueで競合時も強制上書き）
+  async function handleSaveIssue(iid: number, force = false) {
     if (!issueEditData) return;
     setSaving(true);
     try {
@@ -211,6 +222,7 @@ export default function IssuesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           iid,
+          expected_updated_at: force ? undefined : issueEditData.updated_at || undefined,
           title: issueEditData.title,
           state_event: issueEditData.status === "closed" ? "close" : "reopen",
           assignee_ids: issueEditData.assignee_ids,
@@ -220,6 +232,14 @@ export default function IssuesPage() {
         }),
       });
       const json = await res.json();
+
+      if (res.status === 409 && json.conflict) {
+        setConflict({ type: "issue", iid, message: json.message });
+        await fetchData();
+        setSaving(false);
+        return;
+      }
+
       if (!json.success) throw new Error(json.error);
       setEditingIssue(null);
       setIssueEditData(null);
@@ -242,11 +262,12 @@ export default function IssuesPage() {
       due_date: task.due_date || "",
       estimate_hours: task.estimate_hours != null ? String(task.estimate_hours) : "",
       spent_hours: task.spent_hours != null ? String(task.spent_hours) : "",
+      updated_at: task.updated_at || "",
     });
   }
 
-  // Task保存
-  async function handleSaveTask(iid: number) {
+  // Task保存（force=trueで競合時も強制上書き）
+  async function handleSaveTask(iid: number, force = false) {
     if (!taskEditData) return;
     setSaving(true);
     try {
@@ -255,6 +276,7 @@ export default function IssuesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           iid,
+          expected_updated_at: force ? undefined : taskEditData.updated_at || undefined,
           title: taskEditData.title,
           state_event: taskEditData.status === "closed" ? "close" : "reopen",
           assignee_ids: taskEditData.assignee_ids,
@@ -265,6 +287,14 @@ export default function IssuesPage() {
         }),
       });
       const json = await res.json();
+
+      if (res.status === 409 && json.conflict) {
+        setConflict({ type: "task", iid, message: json.message });
+        await fetchData();
+        setSaving(false);
+        return;
+      }
+
       if (!json.success) throw new Error(json.error);
       setEditingTask(null);
       setTaskEditData(null);
@@ -282,6 +312,7 @@ export default function IssuesPage() {
     setNewTaskData({
       title: "", status: "opened", assignee_ids: [],
       start_date: "", due_date: "", estimate_hours: "", spent_hours: "",
+      updated_at: "",
     });
   }
 
@@ -443,6 +474,57 @@ export default function IssuesPage() {
       )}
 
       {error && <ErrorDialog message={error} onClose={() => setError(null)} />}
+
+      {/* 競合検出ダイアログ */}
+      {conflict && (
+        <div className="dialog-overlay" onClick={() => setConflict(null)}>
+          <div className="dialog-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <h3 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 600, color: "#d97706" }}>
+              競合検出
+            </h3>
+            <p style={{ margin: "0 0 20px", fontSize: 14, lineHeight: 1.6 }}>
+              {conflict.message}
+            </p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  setConflict(null);
+                  if (conflict.type === "issue") {
+                    setEditingIssue(null);
+                    setIssueEditData(null);
+                  } else {
+                    setEditingTask(null);
+                    setTaskEditData(null);
+                  }
+                }}
+              >
+                最新データで置き換え
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  const c = conflict;
+                  setConflict(null);
+                  if (c.type === "issue") {
+                    handleSaveIssue(c.iid, true);
+                  } else {
+                    handleSaveTask(c.iid, true);
+                  }
+                }}
+              >
+                自分の変更で上書き
+              </button>
+              <button
+                className="btn btn-secondary"
+                onClick={() => setConflict(null)}
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

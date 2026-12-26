@@ -135,10 +135,47 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const body = await request.json();
-    const { iid, ...updateParams } = body;
+    const { iid, expected_updated_at, ...updateParams } = body;
 
     if (!iid) {
       return NextResponse.json({ error: "iid is required" }, { status: 400 });
+    }
+
+    // 競合検出: 保存前にGitLab側の最新データを取得して updated_at を比較
+    if (expected_updated_at) {
+      const { fetchIssue } = await import("@/lib/gitlab-client");
+      const latest = await fetchIssue(iid);
+      if (latest && latest.updated_at !== expected_updated_at) {
+        // 競合発生: GitLab側で更新されている
+        const db = getDb();
+        const projectId = ensureProject();
+
+        // DBキャッシュを最新データで更新
+        db.prepare(`
+          UPDATE issues SET
+            title = ?, status = ?, assignee_ids = ?, due_date = ?,
+            milestone = ?, labels = ?, updated_at = ?, synced_at = ?
+          WHERE project_id = ? AND gitlab_iid = ?
+        `).run(
+          latest.title,
+          latest.state,
+          JSON.stringify(latest.assignees.map((a) => a.id)),
+          latest.due_date,
+          latest.milestone?.title ?? null,
+          JSON.stringify(latest.labels),
+          latest.updated_at,
+          new Date().toISOString(),
+          projectId,
+          iid
+        );
+
+        return NextResponse.json({
+          success: false,
+          conflict: true,
+          message: "GitLab側で更新がありました。最新データに更新しました。",
+          latest: latest,
+        }, { status: 409 });
+      }
     }
 
     // GitLab APIにPUT（スタブ時はメモリ更新）
