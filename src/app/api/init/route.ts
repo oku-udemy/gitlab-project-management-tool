@@ -5,15 +5,15 @@
  * アプリ起動時に一度呼ぶことでDBにデータが入る。
  */
 import { NextResponse } from "next/server";
-import { syncAll } from "@/lib/sync";
-import { syncMembers } from "@/lib/sync";
-import { seedSnapshots } from "@/lib/snapshot";
+import { syncAll, syncMembers } from "@/lib/sync";
+import { seedSnapshots, seedAvailableHours } from "@/lib/snapshot";
 
 export async function POST() {
   try {
     syncMembers();
     const result = await syncAll();
     seedSnapshots();
+    seedAvailableHours();
 
     return NextResponse.json({
       success: true,

@@ -16,7 +16,7 @@ kanban:
     - label: "In Review"
       order: 3
 
-# メンバー一覧（手動登録）
+# メンバー一覧（10名）
 members:
   - gitlab_user_id: 10
     name: "田中太郎"
@@ -30,6 +30,24 @@ members:
   - gitlab_user_id: 13
     name: "鈴木次郎"
     username: "suzuki"
+  - gitlab_user_id: 14
+    name: "高橋美咲"
+    username: "takahashi"
+  - gitlab_user_id: 15
+    name: "伊藤健太"
+    username: "ito"
+  - gitlab_user_id: 16
+    name: "渡辺麻衣"
+    username: "watanabe"
+  - gitlab_user_id: 17
+    name: "中村大輔"
+    username: "nakamura"
+  - gitlab_user_id: 18
+    name: "小林和也"
+    username: "kobayashi"
+  - gitlab_user_id: 19
+    name: "加藤彩香"
+    username: "kato"
 
 # 日次スナップショット取得スケジュール
 snapshot:

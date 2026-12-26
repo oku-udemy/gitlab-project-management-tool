@@ -1,12 +1,12 @@
 /**
- * 日次スナップショットモジュール
+ * 日次スナップショット・稼働可能時間のシードモジュール
  *
  * daily_snapshotsテーブルへの記録処理。
  * 本番ではcronで毎日実行するが、開発時はスタブデータを投入する。
  */
 import { getDb } from "./db";
 import { ensureProject } from "./sync";
-import { generateStubSnapshots } from "./gitlab-stub";
+import { generateStubSnapshots, generateStubAvailableHours } from "./gitlab-stub";
 
 /** スタブのスナップショットデータをDBに投入する */
 export function seedSnapshots(): void {
@@ -30,6 +30,33 @@ export function seedSnapshots(): void {
   const transaction = db.transaction(() => {
     for (const s of snapshots) {
       stmt.run(s.date, s.project_id, s.milestone, s.label, s.total_count, s.closed_count);
+    }
+  });
+
+  transaction();
+}
+
+/** スタブの稼働可能時間データをDBに投入する */
+export function seedAvailableHours(): void {
+  const db = getDb();
+
+  // 既存データがあればスキップ
+  const count = db
+    .prepare("SELECT COUNT(*) as cnt FROM available_hours")
+    .get() as { cnt: number };
+
+  if (count.cnt > 0) return;
+
+  const hours = generateStubAvailableHours();
+
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO available_hours (member_id, date, hours)
+    VALUES ((SELECT id FROM members WHERE gitlab_user_id = ?), ?, ?)
+  `);
+
+  const transaction = db.transaction(() => {
+    for (const h of hours) {
+      stmt.run(h.member_gitlab_user_id, h.date, h.hours);
     }
   });
 
