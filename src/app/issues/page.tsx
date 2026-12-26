@@ -84,6 +84,9 @@ export default function IssuesPage() {
   const [taskEditData, setTaskEditData] = useState<TaskEditState | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // GitLab URL（IIDリンク用）
+  const [gitlabBaseUrl, setGitlabBaseUrl] = useState<string>("");
+
   // 新規タスク作成状態
   const [creatingTaskFor, setCreatingTaskFor] = useState<number | null>(null);
   const [newTaskData, setNewTaskData] = useState<TaskEditState>({
@@ -111,10 +114,14 @@ export default function IssuesPage() {
       fetch("/api/milestones").then((r) => r.json()),
       fetch("/api/labels").then((r) => r.json()),
       fetch("/api/members").then((r) => r.json()),
-    ]).then(([ms, lbl, mem]) => {
+      fetch("/api/config").then((r) => r.json()),
+    ]).then(([ms, lbl, mem, cfg]) => {
       setMilestones(ms);
       setLabels(lbl);
       setMembers(mem);
+      if (cfg.gitlab_url && cfg.project_id) {
+        setGitlabBaseUrl(`${cfg.gitlab_url}/-/issues`);
+      }
     });
   }, [initialized]);
 
@@ -424,6 +431,7 @@ export default function IssuesPage() {
                     onCancelCreateTask={() => setCreatingTaskFor(null)}
                     onSaveCreateTask={() => handleCreateTask(issue.gitlab_iid)}
                     onNewTaskChange={(data) => setNewTaskData(data)}
+                    gitlabBaseUrl={gitlabBaseUrl}
                   />
                 );
               })}
@@ -469,6 +477,7 @@ interface IssueRowProps {
   onCancelCreateTask: () => void;
   onSaveCreateTask: () => void;
   onNewTaskChange: (data: TaskEditState) => void;
+  gitlabBaseUrl: string;
 }
 
 function IssueRow({
@@ -498,12 +507,23 @@ function IssueRow({
   onCancelCreateTask,
   onSaveCreateTask,
   onNewTaskChange,
+  gitlabBaseUrl,
 }: IssueRowProps) {
   return (
     <>
       {/* Issue行 */}
       <tr style={{ background: isEditing ? "#fefce8" : undefined }}>
-        <td style={{ fontWeight: 600, color: "#6366f1" }}>#{issue.gitlab_iid}</td>
+        <td style={{ fontWeight: 600 }}>
+          {gitlabBaseUrl ? (
+            <a href={`${gitlabBaseUrl}/${issue.gitlab_iid}`} target="_blank" rel="noopener noreferrer"
+              style={{ color: "#6366f1", textDecoration: "none" }}
+              onMouseOver={(e) => (e.currentTarget.style.textDecoration = "underline")}
+              onMouseOut={(e) => (e.currentTarget.style.textDecoration = "none")}
+            >#{issue.gitlab_iid}</a>
+          ) : (
+            <span style={{ color: "#6366f1" }}>#{issue.gitlab_iid}</span>
+          )}
+        </td>
         <td>
           {isEditing && editData ? (
             <input
@@ -644,6 +664,7 @@ function IssueRow({
                       onCancelEdit={onCancelEditTask}
                       onSave={() => onSaveTask(task.gitlab_iid)}
                       onEditChange={onTaskEditChange}
+                      gitlabBaseUrl={gitlabBaseUrl}
                     />
                   );
                 })}
@@ -749,6 +770,7 @@ interface TaskRowProps {
   onCancelEdit: () => void;
   onSave: () => void;
   onEditChange: (data: TaskEditState) => void;
+  gitlabBaseUrl: string;
 }
 
 function TaskRow({
@@ -761,10 +783,21 @@ function TaskRow({
   onCancelEdit,
   onSave,
   onEditChange,
+  gitlabBaseUrl,
 }: TaskRowProps) {
   return (
     <tr style={{ background: isEditing ? "#fefce8" : undefined }}>
-      <td style={{ fontWeight: 600, color: "#8b5cf6", fontSize: 12 }}>#{task.gitlab_iid}</td>
+      <td style={{ fontWeight: 600, fontSize: 12 }}>
+        {gitlabBaseUrl ? (
+          <a href={`${gitlabBaseUrl}/${task.gitlab_iid}`} target="_blank" rel="noopener noreferrer"
+            style={{ color: "#8b5cf6", textDecoration: "none" }}
+            onMouseOver={(e) => (e.currentTarget.style.textDecoration = "underline")}
+            onMouseOut={(e) => (e.currentTarget.style.textDecoration = "none")}
+          >#{task.gitlab_iid}</a>
+        ) : (
+          <span style={{ color: "#8b5cf6" }}>#{task.gitlab_iid}</span>
+        )}
+      </td>
       <td>
         {isEditing && editData ? (
           <input
